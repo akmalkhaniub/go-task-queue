@@ -94,7 +94,18 @@ func (e *Engine) Submit(w *Workflow) error {
 }
 
 func (e *Engine) validateDAG(w *Workflow) error {
-	// Check for non-existent dependencies
+	if w == nil || len(w.Nodes) == 0 {
+		return errors.New("workflow must contain at least one node")
+	}
+
+	inDegree := make(map[string]int, len(w.Nodes))
+	adj := make(map[string][]string, len(w.Nodes))
+
+	for id := range w.Nodes {
+		inDegree[id] = 0
+	}
+
+	// Check for non-existent dependencies, self-loops, and build adjacency list for Kahn's algorithm
 	for _, node := range w.Nodes {
 		for _, dep := range node.DependsOn {
 			if _, exists := w.Nodes[dep]; !exists {
@@ -103,7 +114,34 @@ func (e *Engine) validateDAG(w *Workflow) error {
 			if dep == node.ID {
 				return fmt.Errorf("node %q cannot depend on itself", node.ID)
 			}
+			inDegree[node.ID]++
+			adj[dep] = append(adj[dep], node.ID)
 		}
+	}
+
+	queue := make([]string, 0, len(w.Nodes))
+	for id, deg := range inDegree {
+		if deg == 0 {
+			queue = append(queue, id)
+		}
+	}
+
+	visited := 0
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		visited++
+
+		for _, neighbor := range adj[curr] {
+			inDegree[neighbor]--
+			if inDegree[neighbor] == 0 {
+				queue = append(queue, neighbor)
+			}
+		}
+	}
+
+	if visited != len(w.Nodes) {
+		return fmt.Errorf("cycle detected in workflow DAG: visited %d of %d nodes", visited, len(w.Nodes))
 	}
 	return nil
 }
