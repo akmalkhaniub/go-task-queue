@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/akmalkhaniub/go-task-queue/pkg/dlq"
 	"github.com/akmalkhaniub/go-task-queue/pkg/queue"
 	"github.com/akmalkhaniub/go-task-queue/pkg/task"
 )
@@ -55,6 +56,7 @@ type Pool struct {
 	workerCount     int
 	queue           *queue.PriorityQueue
 	store           *TaskStore
+	dlq             *dlq.Queue
 	handlers        map[string]HandlerFunc
 	handlersMux     sync.RWMutex
 	jobsChan        chan *task.Task
@@ -86,6 +88,16 @@ func (p *Pool) RegisterHandler(taskType string, handler HandlerFunc) {
 	p.handlersMux.Lock()
 	defer p.handlersMux.Unlock()
 	p.handlers[taskType] = handler
+}
+
+// SetDLQ configures an optional Dead-Letter Queue to automatically quarantine tasks that exceed max retries.
+func (p *Pool) SetDLQ(d *dlq.Queue) {
+	p.dlq = d
+}
+
+// GetDLQ returns the configured DLQ.
+func (p *Pool) GetDLQ() *dlq.Queue {
+	return p.dlq
 }
 
 // Submit adds a task to the queue and records it in the store.
@@ -170,6 +182,9 @@ func (p *Pool) executeTask(workerID int, t *task.Task) {
 		slog.Error("Task execution failed", "worker", workerID, "task_id", t.ID, "err", errMsg)
 		t.MarkFailed(errMsg)
 		atomic.AddUint64(&p.failedTasks, 1)
+		if p.dlq != nil {
+			p.dlq.Push(t, errMsg)
+		}
 		return
 	}
 
@@ -188,6 +203,9 @@ func (p *Pool) executeTask(workerID int, t *task.Task) {
 			p.queue.Push(t) // Re-enqueue for exponential backoff
 		} else {
 			atomic.AddUint64(&p.failedTasks, 1)
+			if p.dlq != nil {
+				p.dlq.Push(t, err.Error())
+			}
 		}
 		return
 	}
