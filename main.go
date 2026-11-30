@@ -33,6 +33,7 @@ func main() {
 
 	pool := worker.NewPool(*numWorkers, 1000)
 	deadQueue := dlq.NewQueue()
+	pool.SetDLQ(deadQueue)
 	dagEngine := dag.NewEngine(pool)
 	cronScheduler := cron.NewScheduler(pool)
 

@@ -66,15 +66,25 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /dlq/replay/", s.handleReplayDLQ)
 }
 
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
 func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 	var req SubmitTaskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid JSON request body"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
 		return
 	}
 
 	if req.Type == "" {
-		http.Error(w, `{"error":"'type' field is required"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "'type' field is required")
 		return
 	}
 
@@ -89,9 +99,7 @@ func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 	t := task.NewTask(taskID, req.Type, req.Payload, task.Priority(req.Priority), req.MaxRetries)
 	s.pool.Submit(t)
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, http.StatusAccepted, map[string]any{
 		"message": "Task queued successfully",
 		"task_id": t.ID,
 		"status":  t.Status,
@@ -100,31 +108,28 @@ func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	tasks := s.pool.GetStore().List()
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(tasks)
+	writeJSON(w, http.StatusOK, tasks)
 }
 
 func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/tasks/")
 	if path == "" {
-		http.Error(w, `{"error":"task ID required"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "task ID required")
 		return
 	}
 
 	t, exists := s.pool.GetStore().Get(path)
 	if !exists {
-		http.Error(w, `{"error":"task not found"}`, http.StatusNotFound)
+		writeJSONError(w, http.StatusNotFound, "task not found")
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(t)
+	writeJSON(w, http.StatusOK, t)
 }
 
 func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 	stats := s.pool.GetStats()
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(stats)
+	writeJSON(w, http.StatusOK, stats)
 }
 
 func (s *Server) handleSimulateBatch(w http.ResponseWriter, r *http.Request) {
@@ -142,8 +147,7 @@ func (s *Server) handleSimulateBatch(w http.ResponseWriter, r *http.Request) {
 		createdIDs = append(createdIDs, t.ID)
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"message":  "10 simulation tasks submitted with varying priorities",
 		"task_ids": createdIDs,
 	})
@@ -157,7 +161,7 @@ func (s *Server) handleSubmitWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid JSON workflow request"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON workflow request")
 		return
 	}
 
@@ -168,13 +172,11 @@ func (s *Server) handleSubmitWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.dagEngine.Submit(wf); err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, http.StatusAccepted, map[string]any{
 		"message":     "DAG Workflow submitted and executing",
 		"workflow_id": wf.ID,
 		"nodes_count": len(wf.Nodes),
@@ -183,45 +185,48 @@ func (s *Server) handleSubmitWorkflow(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
 	wfs := s.dagEngine.ListWorkflows()
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(wfs)
+	writeJSON(w, http.StatusOK, wfs)
 }
 
 func (s *Server) handleGetWorkflow(w http.ResponseWriter, r *http.Request) {
 	wfID := strings.TrimPrefix(r.URL.Path, "/workflows/")
-	wf, err := s.dagEngine.GetWorkflow(wfID)
-	if err != nil {
-		http.Error(w, `{"error":"workflow not found"}`, http.StatusNotFound)
+	if wfID == "" {
+		writeJSONError(w, http.StatusBadRequest, "workflow ID required")
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(wf)
+	wf, err := s.dagEngine.GetWorkflow(wfID)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "workflow not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, wf)
 }
 
 func (s *Server) handleListCronJobs(w http.ResponseWriter, r *http.Request) {
 	jobs := s.scheduler.ListJobs()
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(jobs)
+	writeJSON(w, http.StatusOK, jobs)
 }
 
 func (s *Server) handleListDLQ(w http.ResponseWriter, r *http.Request) {
 	entries := s.dlq.List()
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(entries)
+	writeJSON(w, http.StatusOK, entries)
 }
 
 func (s *Server) handleReplayDLQ(w http.ResponseWriter, r *http.Request) {
 	taskID := strings.TrimPrefix(r.URL.Path, "/dlq/replay/")
+	if taskID == "" {
+		writeJSONError(w, http.StatusBadRequest, "task ID required")
+		return
+	}
 	replayedTask, err := s.dlq.Replay(taskID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusNotFound)
+		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
 	}
 
 	s.pool.Submit(replayedTask)
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"message": "Task replayed from DLQ successfully",
 		"task_id": replayedTask.ID,
 	})

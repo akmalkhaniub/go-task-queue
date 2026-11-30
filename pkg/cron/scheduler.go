@@ -47,6 +47,9 @@ func NewScheduler(pool *worker.Pool) *Scheduler {
 
 // RegisterIntervalJob registers a recurring job that fires every `interval`.
 func (s *Scheduler) RegisterIntervalJob(id string, interval time.Duration, taskType string, payload []byte, priority task.Priority) {
+	if interval <= 0 {
+		interval = time.Second
+	}
 	s.mux.Lock()
 	defer s.mux.Unlock()
 
@@ -85,9 +88,10 @@ func (s *Scheduler) checkAndDispatch() {
 
 	now := time.Now()
 	for _, job := range s.jobs {
-		if now.After(job.NextRunAt) {
+		if !now.Before(job.NextRunAt) {
 			job.RunCount++
-			job.LastRunAt = &now
+			runAt := now
+			job.LastRunAt = &runAt
 			job.NextRunAt = now.Add(job.Interval)
 
 			taskID := fmt.Sprintf("cron-%s-%d", job.ID, job.RunCount)
